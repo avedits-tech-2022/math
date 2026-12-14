@@ -1,0 +1,6 @@
+{
+  "name": "MathsMentor 12 — Interactive 48-Hour Board Sprint & AI Tutor",
+  "description": "Interactive CBSE Class 12 Mathematics (041) 48-hour board exam sprint with zero-level guided lessons, Tanglish explanations, interactive visualizers, step-by-step PYQ walkthroughs, and marking scheme drills.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
