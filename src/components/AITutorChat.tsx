@@ -170,7 +170,8 @@ export const AITutorChat: React.FC<AITutorChatProps> = ({
       abortRef.current = controller;
 
       try {
-        const res = await fetch('/api/tutor/chat', {
+        const tutorEndpoint = new URL('api/tutor/chat', document.baseURI).toString();
+        const res = await fetch(tutorEndpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -469,7 +470,27 @@ export const AITutorChat: React.FC<AITutorChatProps> = ({
                           <MathText text={msg.content} className="text-white" />
                         </div>
                       ) : msg.content ? (
-                        renderFormattedMessage(msg.content)
+                        <div className="space-y-2">
+                          {renderFormattedMessage(msg.content)}
+                          {msg.error && !isStreaming && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const msgIdx = messages.findIndex((m) => m.id === msg.id);
+                                const prevUser = messages
+                                  .slice(0, msgIdx)
+                                  .reverse()
+                                  .find((m) => m.role === 'user');
+                                if (prevUser) {
+                                  void sendMessage(prevUser.content);
+                                }
+                              }}
+                              className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              Retry Question
+                            </button>
+                          )}
+                        </div>
                       ) : (
                         <div className="flex items-center gap-2 text-xs text-slate-500 py-1">
                           <span className="inline-flex gap-1">
