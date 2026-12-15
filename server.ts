@@ -3,7 +3,7 @@ import express, { type Request, type Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,6 +38,31 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function isTransientUnavailable(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand') || msg.includes('overloaded');
+}
+
+function formatFriendlyGeminiError(err: unknown, fallback: string): string {
+  const errMsg = err instanceof Error ? err.message : fallback;
+  if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID') || errMsg.includes('403')) {
+    return 'API key issue detected. Please check your Gemini API key in Settings > Secrets.';
+  }
+  if (errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('429')) {
+    return 'AI quota temporarily reached. Please wait a few seconds and try again.';
+  }
+  if (isTransientUnavailable(err)) {
+    return 'Gemini is temporarily experiencing high demand. Please click Retry in a moment.';
+  }
+  try {
+    const parsed = JSON.parse(errMsg) as { error?: { message?: string } };
+    if (parsed?.error?.message) return parsed.error.message;
+  } catch {
+    // plain string
+  }
+  return errMsg;
 }
 
 interface ChatHistoryItem {
@@ -142,16 +167,28 @@ async function startServer() {
     ];
 
     try {
-      const stream = await ai.models.generateContentStream({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          systemInstruction: buildSystemInstruction(body),
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+      let stream;
+      try {
+        stream = await ai.models.generateContentStream({
+          model: 'gemini-3.5-flash-lite',
+          contents,
+          config: {
+            systemInstruction: buildSystemInstruction(body),
           },
-        },
-      });
+        });
+      } catch (primaryErr: unknown) {
+        if (!isTransientUnavailable(primaryErr)) throw primaryErr;
+        stream = await ai.models.generateContentStream({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            systemInstruction: buildSystemInstruction(body),
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+          },
+        });
+      }
 
       for await (const chunk of stream) {
         const text = chunk.text;
@@ -163,15 +200,281 @@ async function startServer() {
       res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
       res.end();
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Failed to connect to AI Tutor.';
-      let userFriendly = errMsg;
-      if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID') || errMsg.includes('403')) {
-        userFriendly = 'API key issue detected. Please check your Gemini API key in Settings > Secrets.';
-      } else if (errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('429')) {
-        userFriendly = 'AI Tutor quota temporarily reached. Please wait a few seconds or check your billing-enabled API key in Settings > Secrets.';
-      }
+      const userFriendly = formatFriendlyGeminiError(err, 'Failed to connect to AI Tutor.');
       res.write(`data: ${JSON.stringify({ error: userFriendly })}\n\n`);
       res.end();
+    }
+  });
+
+  // ============================================================================
+  // AI INTERACTIVE PYQ GENERATOR (ZERO-REPEAT STRUCTURED JSON)
+  // ============================================================================
+  app.post('/api/pyq/generate', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      chapterId?: string;
+      chapterNumber?: number;
+      chapterTitle?: string;
+      syllabusIn?: string[];
+      syllabusDeleted?: string[];
+      format?: 'mixed' | '5m-long' | '4m-case' | '3m-short' | '1m-mcq';
+      difficulty?: 'board-standard' | 'tricky-pyq' | 'hots-exemplar';
+      count?: number;
+      avoidQuestions?: string[];
+      focusHint?: string;
+    };
+
+    const chapterId = typeof body.chapterId === 'string' ? body.chapterId : 'ch11-3d';
+    const chapterNumber = Number(body.chapterNumber) || 11;
+    const chapterTitle =
+      typeof body.chapterTitle === 'string' && body.chapterTitle.trim()
+        ? body.chapterTitle.trim()
+        : 'Three-Dimensional Geometry';
+    const count = Math.min(5, Math.max(1, Number(body.count) || 3));
+    const format = body.format ?? 'mixed';
+    const difficulty = body.difficulty ?? 'tricky-pyq';
+    const syllabusIn = Array.isArray(body.syllabusIn) ? body.syllabusIn.slice(0, 10) : [];
+    const syllabusDeleted = Array.isArray(body.syllabusDeleted) ? body.syllabusDeleted.slice(0, 10) : [];
+    const avoidQuestions = Array.isArray(body.avoidQuestions)
+      ? body.avoidQuestions
+          .filter((q) => typeof q === 'string' && q.trim().length > 0)
+          .slice(-40)
+      : [];
+    const focusHint = typeof body.focusHint === 'string' ? body.focusHint.trim().slice(0, 200) : '';
+
+    let ai: GoogleGenAI;
+    try {
+      ai = getGeminiClient();
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gemini API key is unavailable.',
+      });
+      return;
+    }
+
+    const formatInstruction =
+      format === '5m-long'
+        ? 'Generate ONLY 5-mark CBSE Board Long Answer questions (formatType: "Long Answer", marks: 5).'
+        : format === '4m-case'
+        ? 'Generate ONLY 4-mark CBSE Board Case-Study / Real-World Context multi-part questions (formatType: "Case Study", marks: 4).'
+        : format === '3m-short'
+        ? 'Generate ONLY 3-mark CBSE Board Short Answer questions (formatType: "Short Answer", marks: 3).'
+        : format === '1m-mcq'
+        ? 'Generate ONLY 1-mark CBSE Board conceptual MCQs or Assertion-Reason questions (formatType: "MCQ" or "Assertion-Reason", marks: 1).'
+        : 'Generate a DIVERSE MIX of authentic CBSE Board formats across the batch (e.g., a 5-mark Long Answer, a 4-mark Case Study or 3-mark Short Answer, and a tricky 1-mark MCQ / Assertion-Reason or 3-mark proof). NEVER copy the same format twice in a row!';
+
+    const difficultyInstruction =
+      difficulty === 'hots-exemplar'
+        ? 'Difficulty: HOTS / NCERT Exemplar level — clever twists, non-obvious algebraic/geometric setups, and conceptual depth (difficulty label: "HOTS / Exemplar").'
+        : difficulty === 'board-standard'
+        ? 'Difficulty: Authentic CBSE Board Standard PYQ level — high-yield core patterns students MUST score full marks on (difficulty label: "Board Standard").'
+        : 'Difficulty: Tricky CBSE Board PYQ level — real board traps like sign flips, non-standard Cartesian forms, parallel-vs-skew checks, or hidden substitutions (difficulty label: "Tricky PYQ").';
+
+    const avoidBlock =
+      avoidQuestions.length > 0
+        ? `STRICT NON-REPETITION LIST (DO NOT repeat, paraphrase, or merely swap numbers on ANY of these previously seen questions/archetypes):\n${avoidQuestions.map((q, i) => `${i + 1}. ${q.slice(0, 180)}`).join('\n')}`
+        : 'Ensure every single question in this batch tests a completely distinct sub-concept, angle, and structure.';
+
+    const prompt = [
+      `You are the Senior CBSE Class 12 Mathematics (Subject Code 041) Board Paper Setter for the 2026–27 Academic Session.`,
+      `Create ${count} BRAND-NEW, mathematically verified, deeply interactive CBSE Board PYQ-style questions for Chapter ${chapterNumber}: ${chapterTitle}.`,
+      syllabusIn.length > 0 ? `ACTIVE 2026–27 SYLLABUS TOPICS:\n- ${syllabusIn.join('\n- ')}` : '',
+      syllabusDeleted.length > 0
+        ? `STRICTLY DELETED TOPICS (NEVER include or reference these):\n- ${syllabusDeleted.join('\n- ')}`
+        : '',
+      formatInstruction,
+      difficultyInstruction,
+      focusHint
+        ? `STUDENT REQUESTED FOCUS: "${focusHint}" — incorporate this focus while keeping each question genuinely distinct in framing, twist, and numbers!`
+        : '',
+      avoidBlock,
+      `ANTI-TEMPLATE VARIETY RULES:`,
+      `- NEVER use cookie-cutter number-swapped clones! Vary problem framing: real-world case studies, "show that / prove that" questions, find-unknown-parameter twists, geometric interpretations, assertion-reason traps, and multi-step board classics.`,
+      `- Every mathematical calculation MUST be 100% verified and exact! Prefer clean integers or crisp fractions/radicals that match real CBSE board papers.`,
+      `- MATH FORMATTING: In questionText, givenTrigger, openingMoveQuiz, whyEnglish, whyTanglish, finalAnswer, and examTrap, wrap inline math in single dollar signs like $x^2 + 1$. In steps[].math, write RAW LaTeX WITHOUT outer $ or $$ delimiters (so it renders cleanly inside display KaTeX).`,
+      `- INTERACTIVE OPENING MOVE QUIZ: For 1-mark MCQs/Assertion-Reason, put the actual 4 answer choices in openingMoveQuiz. For 2M–5M questions, create a clever 4-option "Spot the Opening Move / Key Trap" quiz that tests whether the student knows how to start or avoid a board trap before seeing Step 1!`,
+      `- TANGLISH EXPLANATIONS: In steps[].whyTanglish, write natural, friendly, encouraging Tamil+English intuition (like a Chennai CBSE maths mentor) while keeping exact formulas in LaTeX.`,
+      `- STEP MARKS: Make steps[].marks sum cleanly to the question's total marks, with authentic CBSE marking tags like "+1 Mark · Correct Formula" or "+1.5 Marks · Solving for λ".`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const pyqSchema = {
+      type: Type.OBJECT,
+      properties: {
+        questions: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              archetypeTitle: { type: Type.STRING },
+              boardTag: { type: Type.STRING },
+              marks: { type: Type.NUMBER },
+              formatType: {
+                type: Type.STRING,
+                enum: ['Long Answer', 'Case Study', 'Short Answer', 'MCQ', 'Assertion-Reason'],
+              },
+              difficulty: {
+                type: Type.STRING,
+                enum: ['Board Standard', 'Tricky PYQ', 'HOTS / Exemplar'],
+              },
+              questionText: { type: Type.STRING },
+              givenTrigger: { type: Type.STRING },
+              openingMoveQuiz: {
+                type: Type.OBJECT,
+                properties: {
+                  prompt: { type: Type.STRING },
+                  options: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  correctIndex: { type: Type.INTEGER },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['prompt', 'options', 'correctIndex', 'explanation'],
+              },
+              steps: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    stepNumber: { type: Type.INTEGER },
+                    title: { type: Type.STRING },
+                    math: { type: Type.STRING },
+                    whyEnglish: { type: Type.STRING },
+                    whyTanglish: { type: Type.STRING },
+                    marks: { type: Type.NUMBER },
+                    markingTag: { type: Type.STRING },
+                  },
+                  required: [
+                    'stepNumber',
+                    'title',
+                    'math',
+                    'whyEnglish',
+                    'whyTanglish',
+                    'marks',
+                    'markingTag',
+                  ],
+                },
+              },
+              finalAnswer: { type: Type.STRING },
+              examTrap: { type: Type.STRING },
+            },
+            required: [
+              'archetypeTitle',
+              'boardTag',
+              'marks',
+              'formatType',
+              'difficulty',
+              'questionText',
+              'givenTrigger',
+              'openingMoveQuiz',
+              'steps',
+              'finalAnswer',
+              'examTrap',
+            ],
+          },
+        },
+      },
+      required: ['questions'],
+    };
+
+    try {
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: pyqSchema,
+          },
+        });
+      } catch (primaryErr: unknown) {
+        if (!isTransientUnavailable(primaryErr)) throw primaryErr;
+        response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: pyqSchema,
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.MEDIUM,
+            },
+          },
+        });
+      }
+
+      const rawText = response.text?.trim() ?? '';
+      if (!rawText) {
+        res.status(502).json({ error: 'AI returned an empty PYQ response. Please try again.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as {
+        questions?: Array<{
+          archetypeTitle: string;
+          boardTag: string;
+          marks: number;
+          formatType: 'Long Answer' | 'Case Study' | 'Short Answer' | 'MCQ' | 'Assertion-Reason';
+          difficulty: 'Board Standard' | 'Tricky PYQ' | 'HOTS / Exemplar';
+          questionText: string;
+          givenTrigger: string;
+          openingMoveQuiz: {
+            prompt: string;
+            options: string[];
+            correctIndex: number;
+            explanation: string;
+          };
+          steps: Array<{
+            stepNumber: number;
+            title: string;
+            math: string;
+            whyEnglish: string;
+            whyTanglish: string;
+            marks: number;
+            markingTag: string;
+          }>;
+          finalAnswer: string;
+          examTrap: string;
+        }>;
+      };
+
+      const now = Date.now();
+      const cleaned = (parsed.questions ?? []).map((q, idx) => {
+        const safeOptions = Array.isArray(q.openingMoveQuiz?.options)
+          ? q.openingMoveQuiz.options.slice(0, 4)
+          : ['Identify the standard formula', 'Substitute directly', 'Differentiate', 'Integrate'];
+        const safeCorrect =
+          typeof q.openingMoveQuiz?.correctIndex === 'number' &&
+          q.openingMoveQuiz.correctIndex >= 0 &&
+          q.openingMoveQuiz.correctIndex < safeOptions.length
+            ? q.openingMoveQuiz.correctIndex
+            : 0;
+
+        return {
+          ...q,
+          id: `ai-pyq-${chapterId}-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          chapterId,
+          createdAt: now + idx,
+          openingMoveQuiz: {
+            prompt: q.openingMoveQuiz?.prompt || 'Spot the right opening move for this board question:',
+            options: safeOptions,
+            correctIndex: safeCorrect,
+            explanation: q.openingMoveQuiz?.explanation || q.givenTrigger,
+          },
+          steps: (q.steps ?? []).map((st, sIdx) => ({
+            ...st,
+            stepNumber: sIdx + 1,
+            // Strip accidental outer $$ or $ wrappers from display-only math blocks
+            math: (st.math ?? '').trim().replace(/^\$\$|\$\$$/g, '').replace(/^\$|\$$/g, '').trim(),
+          })),
+        };
+      });
+
+      res.json({ questions: cleaned });
+    } catch (err: unknown) {
+      const userFriendly = formatFriendlyGeminiError(err, 'Failed to generate AI PYQs.');
+      res.status(502).json({ error: userFriendly });
     }
   });
 

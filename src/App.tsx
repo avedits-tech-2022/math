@@ -5,10 +5,10 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
-import { Timer, Menu, X } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
 import { NavTab, UserProgress } from './types';
 import { useLocalStorage } from './hooks/useLocalStorage';
-import { getChapterById } from './data/chapters';
+import { ALL_CHAPTERS, getChapterById } from './data/chapters';
 import { TUESDAY_SPRINT_BLOCKS, WEDNESDAY_SPRINT_BLOCKS } from './data/sprintData';
 import { TeacherMode, LessonStage } from './components/TeacherMode';
 import { SprintView } from './components/SprintView';
@@ -16,6 +16,10 @@ import { DrillView } from './components/DrillView';
 import { StepMarksView } from './components/StepMarksView';
 import { FloatingStuckTimer } from './components/FloatingStuckTimer';
 import { AITutorChat, TutorStyle } from './components/AITutorChat';
+import { OSMenuBar, OSWallpaper } from './components/os/OSMenuBar';
+import { OSDock } from './components/os/OSDock';
+import { ScratchpadWindow } from './components/os/ScratchpadWindow';
+import { SpotlightSearch } from './components/os/SpotlightSearch';
 
 const INITIAL_PROGRESS: UserProgress = {
   completedChapters: [],
@@ -28,21 +32,15 @@ const INITIAL_PROGRESS: UserProgress = {
   chapterSumCounts: {},
 };
 
-const NAV_TABS: Array<{ id: NavTab; label: string }> = [
-  { id: 'teacher', label: 'Teacher Mode' },
-  { id: 'tuesday', label: 'Tuesday Sprint' },
-  { id: 'wednesday', label: 'Wednesday Sprint' },
-  { id: 'drill', label: '15-Q & Sums' },
-  { id: 'stepmarks', label: 'Step Marks' },
-];
-
 const STAGE_LABELS: Record<LessonStage, string> = {
   1: 'Stage 1: Zero-Level Intuition',
   2: 'Stage 2: Interactive Visual Explorer',
-  3: 'Stage 3: Guided PYQ Walkthrough',
+  3: 'Stage 3: Repeated Board PYQ Walkthroughs',
   4: 'Stage 4: Opening Move Mini-Check',
-  5: 'Stage 5: Chapter Practice Sums Bank (20–80)',
+  5: 'Stage 5: Live AI PYQ Studio (Zero Repeats)',
 };
+
+type OSWindowId = 'ai' | 'scratchpad' | 'timer';
 
 function playGentleChime() {
   try {
@@ -74,11 +72,56 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('teacher');
   const [selectedChapterId, setSelectedChapterId] = useState<string>('ch4-determinants');
   const [lessonStage, setLessonStage] = useState<LessonStage>(1);
+  const [pyqIndex, setPyqIndex] = useState<number>(0);
   const [pyqRevealedSteps, setPyqRevealedSteps] = useState<number>(0);
-  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
 
-  // Live AI Maths Teacher Chatbox state
+  // OS Environment Preferences
+  const [wallpaper, setWallpaper] = useLocalStorage<OSWallpaper>(
+    'mathsmentor12_os_wallpaper_v1',
+    'frost'
+  );
+  const [soundEnabled, setSoundEnabled] = useLocalStorage<boolean>(
+    'mathsmentor12_os_sound_v1',
+    true
+  );
+
+  // Floating OS Windows + Z-Index Focus Stack
   const [aiChatOpen, setAiChatOpen] = useState<boolean>(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState<boolean>(false);
+  const [stuckDockOpen, setStuckDockOpen] = useState<boolean>(false);
+  const [spotlightOpen, setSpotlightOpen] = useState<boolean>(false);
+  const [windowStack, setWindowStack] = useState<OSWindowId[]>(['timer', 'scratchpad', 'ai']);
+
+  // macOS Glass Notification Toast
+  const [osToast, setOsToast] = useState<{ id: number; text: string } | null>(null);
+
+  const showToast = useCallback((text: string) => {
+    const id = Date.now();
+    setOsToast({ id, text });
+    window.setTimeout(() => {
+      setOsToast((curr) => (curr?.id === id ? null : curr));
+    }, 3400);
+  }, []);
+
+  const focusWindow = useCallback((id: OSWindowId) => {
+    setWindowStack((prev) => [...prev.filter((w) => w !== id), id]);
+  }, []);
+
+  const getWindowZ = (id: OSWindowId) => 55 + windowStack.indexOf(id);
+  const focusedWindowId = windowStack[windowStack.length - 1];
+
+  // Global Cmd+K / Ctrl+K Spotlight Shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSpotlightOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const [queuedAiPrompt, setQueuedAiPrompt] = useState<{
     id: number;
     text: string;
@@ -92,7 +135,6 @@ export default function App() {
   );
 
   // Global 2-Minute Reverse-Engineering Timer state
-  const [stuckDockOpen, setStuckDockOpen] = useState<boolean>(false);
   const [stuckSeconds, setStuckSeconds] = useState<number>(120);
   const [stuckRunning, setStuckRunning] = useState<boolean>(false);
   const [stuckExpired, setStuckExpired] = useState<boolean>(false);
@@ -105,14 +147,16 @@ export default function App() {
           setStuckRunning(false);
           setStuckExpired(true);
           setStuckDockOpen(true);
-          playGentleChime();
+          focusWindow('timer');
+          if (soundEnabled) playGentleChime();
+          showToast('2-Minute Stuck Rule hit — unlock Step 1 or ask AI Teacher!');
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [stuckRunning]);
+  }, [stuckRunning, soundEnabled, focusWindow, showToast]);
 
   const handleToggleStuckTimer = useCallback(() => {
     if (stuckExpired || stuckSeconds === 0) {
@@ -130,22 +174,36 @@ export default function App() {
     setStuckSeconds(120);
   }, []);
 
-  const handleAskAI = useCallback((prompt: string, mode?: TutorStyle) => {
-    setAiChatOpen(true);
-    setQueuedAiPrompt({ id: Date.now(), text: prompt, mode });
+  const handleSetTimerDuration = useCallback((secs: number) => {
+    setStuckRunning(false);
+    setStuckExpired(false);
+    setStuckSeconds(secs);
   }, []);
+
+  const handleAskAI = useCallback(
+    (prompt: string, mode?: TutorStyle) => {
+      setAiChatOpen(true);
+      focusWindow('ai');
+      setQueuedAiPrompt({ id: Date.now(), text: prompt, mode });
+    },
+    [focusWindow]
+  );
 
   const handleConsumeQueuedPrompt = useCallback(() => {
     setQueuedAiPrompt(null);
   }, []);
 
-  const handleLaunchChapter = useCallback((chapterId: string) => {
-    setSelectedChapterId(chapterId);
-    setLessonStage(1);
-    setPyqRevealedSteps(0);
-    setActiveTab('teacher');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const handleLaunchChapter = useCallback(
+    (chapterId: string, stage: LessonStage = 1, targetPyqIdx = 0) => {
+      setSelectedChapterId(chapterId);
+      setLessonStage(stage);
+      setPyqIndex(targetPyqIdx);
+      setPyqRevealedSteps(0);
+      setActiveTab('teacher');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
 
   const handleJumpToStepOne = useCallback(() => {
     setActiveTab('teacher');
@@ -159,8 +217,12 @@ export default function App() {
 
   const handleToggleChapterComplete = useCallback(
     (chapterId: string) => {
+      const ch = getChapterById(chapterId);
       setProgress((prev) => {
         const exists = prev.completedChapters.includes(chapterId);
+        if (!exists) {
+          showToast(`Chapter ${ch.number} mastered (+${ch.approxMarks}M readiness)`);
+        }
         return {
           ...prev,
           completedChapters: exists
@@ -169,7 +231,7 @@ export default function App() {
         };
       });
     },
-    [setProgress]
+    [setProgress, showToast]
   );
 
   const handleAnswerMiniCheck = useCallback(
@@ -180,10 +242,13 @@ export default function App() {
         const allAnsweredCorrect = chapter.miniCheck.every(
           (q) => updatedMini[q.id] === q.correctIndex
         );
-        const updatedChapters =
-          allAnsweredCorrect && !prev.completedChapters.includes(chapterId)
-            ? [...prev.completedChapters, chapterId]
-            : prev.completedChapters;
+        const newlyMastered = allAnsweredCorrect && !prev.completedChapters.includes(chapterId);
+        if (newlyMastered) {
+          showToast(`Chapter ${chapter.number} mastered! +${chapter.approxMarks} Marks ready.`);
+        }
+        const updatedChapters = newlyMastered
+          ? [...prev.completedChapters, chapterId]
+          : prev.completedChapters;
 
         return {
           ...prev,
@@ -192,7 +257,7 @@ export default function App() {
         };
       });
     },
-    [setProgress]
+    [setProgress, showToast]
   );
 
   const handleToggleSprintBlock = useCallback(
@@ -238,8 +303,12 @@ export default function App() {
   );
 
   const handleToggleTanglish = useCallback(() => {
-    setProgress((prev) => ({ ...prev, tanglishDefault: !prev.tanglishDefault }));
-  }, [setProgress]);
+    setProgress((prev) => {
+      const next = !prev.tanglishDefault;
+      showToast(next ? 'Simple Tanglish Mode enabled' : 'Switched to Crisp English Mode');
+      return { ...prev, tanglishDefault: next };
+    });
+  }, [setProgress, showToast]);
 
   const handleChangeChapterSumCount = useCallback(
     (chapterId: string, count: number) => {
@@ -300,11 +369,26 @@ export default function App() {
     [setProgress]
   );
 
+  const handleCycleWallpaper = useCallback(() => {
+    setWallpaper((prev) => {
+      const next: OSWallpaper = prev === 'frost' ? 'dawn' : prev === 'dawn' ? 'aurora' : 'frost';
+      showToast(
+        `Wallpaper: ${next === 'frost' ? 'Paper Grid' : next === 'dawn' ? 'Acid Mint' : 'Signal Lemon'}`
+      );
+      return next;
+    });
+  }, [setWallpaper, showToast]);
+
   const currentChapter = getChapterById(selectedChapterId);
+  const masteredMarks = ALL_CHAPTERS.reduce(
+    (sum, c) => (progress.completedChapters.includes(c.id) ? sum + c.approxMarks : sum),
+    0
+  );
+
   const timerLabel =
     stuckRunning || stuckSeconds < 120
       ? `${String(Math.floor(stuckSeconds / 60)).padStart(2, '0')}:${String(stuckSeconds % 60).padStart(2, '0')}`
-      : '2-Min Timer';
+      : '02:00';
 
   const handleAskAiFromTimer = useCallback(() => {
     setStuckExpired(false);
@@ -314,122 +398,94 @@ export default function App() {
     );
   }, [currentChapter, handleAskAI]);
 
+  const wallpaperClass =
+    wallpaper === 'dawn'
+      ? 'os-wallpaper-dawn'
+      : wallpaper === 'aurora'
+      ? 'os-wallpaper-aurora'
+      : 'os-wallpaper-frost';
+
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen flex flex-col glass-canvas text-slate-900 relative overflow-x-clip">
-        {/* Ambient Translucent Depth Orbs (pure GPU composite, zero interaction blocking) */}
+      <div
+        className={`min-h-screen flex flex-col ${wallpaperClass} text-slate-900 relative overflow-x-clip transition-colors duration-500`}
+      >
+        {/* Ambient Translucent Depth Orbs */}
         <div
           aria-hidden="true"
           className="pointer-events-none fixed inset-0 overflow-hidden -z-10"
         >
-          <div className="ambient-orb absolute -top-28 -left-24 w-[460px] h-[460px] rounded-full bg-sky-300/25 blur-3xl" />
-          <div className="ambient-orb-delayed absolute top-1/4 -right-28 w-[420px] h-[420px] rounded-full bg-indigo-300/20 blur-3xl" />
-          <div className="ambient-orb absolute -bottom-32 left-1/3 w-[480px] h-[480px] rounded-full bg-emerald-200/20 blur-3xl" />
+          <div className="ambient-orb absolute -top-28 -left-24 w-[480px] h-[480px] rounded-full bg-sky-300/25 blur-3xl" />
+          <div className="ambient-orb-delayed absolute top-1/4 -right-28 w-[440px] h-[440px] rounded-full bg-indigo-300/20 blur-3xl" />
+          <div className="ambient-orb absolute -bottom-32 left-1/3 w-[500px] h-[500px] rounded-full bg-emerald-200/20 blur-3xl" />
         </div>
 
-        {/* 3-Zone Top Navigation Bar (Frosted Glass + Spring Gliding Active Indicator) */}
-        <header className="sticky top-0 z-30 glass-nav">
-          <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-            {/* Zone 1: Single-line Brand Wordmark */}
-            <button
-              type="button"
-              onClick={() => setActiveTab('teacher')}
-              className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+        {/* Authentic macOS Top Menu Bar with Spotlight & Control Center */}
+        <OSMenuBar
+          activeTab={activeTab}
+          activeChapterLabel={`Ch ${currentChapter.number}: ${currentChapter.shortTitle}`}
+          masteredMarks={masteredMarks}
+          timerLabel={timerLabel}
+          timerRunning={stuckRunning}
+          timerExpired={stuckExpired}
+          tanglishEnabled={progress.tanglishDefault}
+          soundEnabled={soundEnabled}
+          wallpaper={wallpaper}
+          onOpenSpotlight={() => setSpotlightOpen(true)}
+          onToggleTimerWindow={() => {
+            setStuckDockOpen((o) => {
+              if (!o) focusWindow('timer');
+              return !o;
+            });
+          }}
+          onToggleAiWindow={() => {
+            setAiChatOpen((o) => {
+              if (!o) focusWindow('ai');
+              return !o;
+            });
+          }}
+          onToggleTanglish={handleToggleTanglish}
+          onToggleSound={() => setSoundEnabled((s) => !s)}
+          onChangeWallpaper={(wp) => {
+            setWallpaper(wp);
+            showToast(
+              `Desktop wallpaper set to ${wp === 'frost' ? 'Paper Grid' : wp === 'dawn' ? 'Acid Mint' : 'Signal Lemon'}`
+            );
+          }}
+          onSelectTab={setActiveTab}
+        />
+
+        {/* Neubrutalist OS Notification Toast Banner */}
+        <AnimatePresence>
+          {osToast && (
+            <motion.div
+              key={osToast.id}
+              initial={{ opacity: 0, x: 32, scale: 0.95 }}
+              animate={{ opacity: 1, x: 0, scale: 1 }}
+              exit={{ opacity: 0, x: 24, scale: 0.95 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              className="fixed top-14 right-4 z-[85] bg-[#FFE500] border-2 border-[#09090B] shadow-[4px_4px_0px_#09090B] rounded-xl px-4 py-3 flex items-center gap-3 max-w-[340px]"
             >
-              MathsMentor 12
-            </button>
-
-            {/* Zone 2: 5 Clean Single-Line Navigation Links */}
-            <nav aria-label="Primary Navigation" className="hidden md:flex items-center gap-7">
-              {NAV_TABS.map((tab) => {
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`relative py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active ? 'text-[#0071E3] font-semibold' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {tab.label}
-                    {active && (
-                      <motion.span
-                        layoutId="topNavUnderline"
-                        transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                        className="absolute left-0 right-0 -bottom-[19px] h-[2.5px] bg-[#0071E3] rounded-full"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {/* Zone 3: 1 Primary Action + Mobile Menu Trigger */}
-            <div className="flex items-center gap-2 shrink-0">
-              <motion.button
-                type="button"
-                whileHover={{ scale: 1.03 }}
-                whileTap={{ scale: 0.97 }}
-                onClick={() => setStuckDockOpen((o) => !o)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs ${
-                  stuckExpired
-                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                    : stuckRunning
-                    ? 'bg-[#0071E3] hover:bg-[#0062C4] text-white'
-                    : 'bg-slate-900/90 hover:bg-slate-900 text-white'
-                }`}
-              >
-                <Timer className="w-3.5 h-3.5" />
-                <span className="font-mono tabular-nums">{timerLabel}</span>
-              </motion.button>
-
+              <span className="w-7 h-7 rounded-lg bg-[#09090B] text-[#FFE500] flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </span>
+              <span className="text-xs font-bold text-[#09090B] leading-snug">
+                {osToast.text}
+              </span>
               <button
                 type="button"
-                onClick={() => setMobileNavOpen((o) => !o)}
-                aria-label="Toggle navigation menu"
-                className="md:hidden p-2 rounded-xl text-slate-700 hover:bg-white/60"
+                onClick={() => setOsToast(null)}
+                aria-label="Dismiss notification"
+                className="p-1 rounded-md text-[#09090B] hover:bg-black/10 cursor-pointer shrink-0"
               >
-                {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+                <X className="w-3.5 h-3.5" />
               </button>
-            </div>
-          </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-          {/* Mobile Nav Drawer */}
-          <AnimatePresence>
-            {mobileNavOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                className="md:hidden border-t border-white/60 bg-white/85 backdrop-blur-2xl px-4 py-3 space-y-1"
-              >
-                {NAV_TABS.map((tab) => {
-                  const active = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveTab(tab.id);
-                        setMobileNavOpen(false);
-                      }}
-                      className={`w-full text-left px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                        active ? 'bg-[#0071E3] text-white font-semibold' : 'text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </header>
-
-        {/* Main Active Module Workspace with Silky Spring Tab Transitions */}
-        <main className="flex-1 pb-24">
+        {/* Main Active OS Workspace */}
+        <main className="flex-1 pb-28">
           <AnimatePresence mode="wait">
             <motion.div
               key={activeTab}
@@ -441,9 +497,14 @@ export default function App() {
               {activeTab === 'teacher' && (
                 <TeacherMode
                   selectedChapterId={selectedChapterId}
-                  onSelectChapter={setSelectedChapterId}
+                  onSelectChapter={(id) => {
+                    setSelectedChapterId(id);
+                    setPyqIndex(0);
+                  }}
                   activeStage={lessonStage}
                   onChangeStage={setLessonStage}
+                  pyqIndex={pyqIndex}
+                  onChangePyqIndex={setPyqIndex}
                   revealedSteps={pyqRevealedSteps}
                   onChangeRevealedSteps={setPyqRevealedSteps}
                   progress={progress}
@@ -455,6 +516,10 @@ export default function App() {
                   onAnswerPracticeMcq={handleAnswerPracticeMcq}
                   onResetChapterSums={handleResetChapterSums}
                   onAskAI={handleAskAI}
+                  onOpenWhiteboard={() => {
+                    setScratchpadOpen(true);
+                    focusWindow('scratchpad');
+                  }}
                 />
               )}
 
@@ -464,7 +529,7 @@ export default function App() {
                   blocks={TUESDAY_SPRINT_BLOCKS}
                   completedBlockIds={progress.completedSprintBlocks}
                   onToggleBlockDone={handleToggleSprintBlock}
-                  onLaunchChapter={handleLaunchChapter}
+                  onLaunchChapter={(id) => handleLaunchChapter(id, 1, 0)}
                   onNavigateTab={setActiveTab}
                 />
               )}
@@ -475,7 +540,7 @@ export default function App() {
                   blocks={WEDNESDAY_SPRINT_BLOCKS}
                   completedBlockIds={progress.completedSprintBlocks}
                   onToggleBlockDone={handleToggleSprintBlock}
-                  onLaunchChapter={handleLaunchChapter}
+                  onLaunchChapter={(id) => handleLaunchChapter(id, 1, 0)}
                   onNavigateTab={setActiveTab}
                 />
               )}
@@ -486,17 +551,16 @@ export default function App() {
                   onSelectAnswer={handleDrillAnswer}
                   onResetAll={handleResetDrill}
                   onRetryMissed={handleRetryMissedDrill}
-                  onLaunchChapter={handleLaunchChapter}
+                  onLaunchChapter={(id) => handleLaunchChapter(id, 1, 0)}
                   selectedBankChapterId={selectedChapterId}
                   onSelectBankChapter={setSelectedChapterId}
-                  chapterSumCounts={progress.chapterSumCounts ?? {}}
-                  onChangeChapterSumCount={handleChangeChapterSumCount}
-                  solvedPracticeSums={progress.solvedPracticeSums ?? []}
-                  practiceSumMcqAnswers={progress.practiceSumMcqAnswers ?? {}}
-                  onToggleSolvedSum={handleToggleSolvedSum}
-                  onAnswerPracticeMcq={handleAnswerPracticeMcq}
-                  onResetChapterSums={handleResetChapterSums}
+                  tanglishDefault={progress.tanglishDefault}
+                  onToggleTanglish={handleToggleTanglish}
                   onAskAI={handleAskAI}
+                  onOpenWhiteboard={() => {
+                    setScratchpadOpen(true);
+                    focusWindow('scratchpad');
+                  }}
                 />
               )}
 
@@ -508,7 +572,7 @@ export default function App() {
                   onToggleStuckTimer={handleToggleStuckTimer}
                   onResetStuckTimer={handleResetStuckTimer}
                   onJumpToStepOne={handleJumpToStepOne}
-                  onLaunchChapter={handleLaunchChapter}
+                  onLaunchChapter={(id) => handleLaunchChapter(id, 1, 0)}
                   currentChapterTitle={`Ch ${currentChapter.number}: ${currentChapter.shortTitle}`}
                 />
               )}
@@ -516,32 +580,46 @@ export default function App() {
           </AnimatePresence>
         </main>
 
-        {/* Quiet Frosted Footer */}
-        <footer className="border-t border-white/60 bg-white/40 backdrop-blur-md py-5">
-          <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-            <span>MathsMentor 12 · CBSE Class 12 Mathematics (041) · 2026–27 Syllabus (80 Marks Theory)</span>
-            <span>Progress &amp; AI Teacher chat saved locally</span>
-          </div>
-        </footer>
-
-        {/* Global Dockable 2-Minute Stuck Rule Timer */}
+        {/* Floating Draggable OS Window 1: 2-Minute Stuck Rule HUD */}
         <FloatingStuckTimer
           open={stuckDockOpen}
           onClose={() => setStuckDockOpen(false)}
+          zIndex={getWindowZ('timer')}
+          isFocused={focusedWindowId === 'timer'}
+          onFocus={() => focusWindow('timer')}
           seconds={stuckSeconds}
           running={stuckRunning}
           expired={stuckExpired}
           onToggle={handleToggleStuckTimer}
           onReset={handleResetStuckTimer}
+          onSetDuration={handleSetTimerDuration}
           onJumpToStepOne={handleJumpToStepOne}
           onAskAiStepOne={handleAskAiFromTimer}
           currentChapterTitle={`Ch ${currentChapter.number}: ${currentChapter.shortTitle}`}
         />
 
-        {/* Always-Available Live AI Maths Teacher Chatbox */}
+        {/* Floating Draggable OS Window 2: Maths Rough-Work Whiteboard */}
+        <ScratchpadWindow
+          open={scratchpadOpen}
+          zIndex={getWindowZ('scratchpad')}
+          isFocused={focusedWindowId === 'scratchpad'}
+          onFocus={() => focusWindow('scratchpad')}
+          onClose={() => setScratchpadOpen(false)}
+          chapterTitle={`Ch ${currentChapter.number}: ${currentChapter.shortTitle}`}
+          onNotify={showToast}
+          onAskAI={(prompt) => handleAskAI(prompt)}
+        />
+
+        {/* Floating Draggable OS Window 3: Live AI Maths Teacher */}
         <AITutorChat
           open={aiChatOpen}
-          onOpenChange={setAiChatOpen}
+          onOpenChange={(next) => {
+            setAiChatOpen(next);
+            if (next) focusWindow('ai');
+          }}
+          zIndex={getWindowZ('ai')}
+          isFocused={focusedWindowId === 'ai'}
+          onFocus={() => focusWindow('ai')}
           context={{
             activeTab,
             chapterId: currentChapter.id,
@@ -552,6 +630,60 @@ export default function App() {
           }}
           queuedPrompt={queuedAiPrompt}
           onConsumeQueuedPrompt={handleConsumeQueuedPrompt}
+        />
+
+        {/* macOS Spotlight Command & Formula Search (⌘K) */}
+        <SpotlightSearch
+          open={spotlightOpen}
+          onClose={() => setSpotlightOpen(false)}
+          onJumpToChapter={(chId, stg, idx) => handleLaunchChapter(chId, stg ?? 1, idx ?? 0)}
+          onOpenAiTeacher={(prompt) => {
+            setAiChatOpen(true);
+            focusWindow('ai');
+            if (prompt) {
+              setQueuedAiPrompt({ id: Date.now(), text: prompt });
+            }
+          }}
+          onOpenScratchpad={() => {
+            setScratchpadOpen(true);
+            focusWindow('scratchpad');
+          }}
+          onOpenTimer={() => {
+            setStuckDockOpen(true);
+            focusWindow('timer');
+          }}
+          onToggleTanglish={handleToggleTanglish}
+          onCycleWallpaper={handleCycleWallpaper}
+        />
+
+        {/* Bottom Floating macOS Glass Dock */}
+        <OSDock
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          aiOpen={aiChatOpen}
+          onToggleAi={() => {
+            setAiChatOpen((o) => {
+              if (!o) focusWindow('ai');
+              return !o;
+            });
+          }}
+          scratchpadOpen={scratchpadOpen}
+          onToggleScratchpad={() => {
+            setScratchpadOpen((o) => {
+              if (!o) focusWindow('scratchpad');
+              return !o;
+            });
+          }}
+          timerOpen={stuckDockOpen}
+          timerRunning={stuckRunning}
+          timerExpired={stuckExpired}
+          onToggleTimer={() => {
+            setStuckDockOpen((o) => {
+              if (!o) focusWindow('timer');
+              return !o;
+            });
+          }}
+          onOpenSpotlight={() => setSpotlightOpen(true)}
         />
       </div>
     </MotionConfig>

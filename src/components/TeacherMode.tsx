@@ -16,15 +16,14 @@ import {
   ShieldAlert,
   Check,
   X,
-  Layers,
+  Zap,
   GraduationCap,
 } from 'lucide-react';
 import { CBSE_UNITS, ALL_CHAPTERS, getChapterById, getUnitById } from '../data/chapters';
 import { getChapterPyqWalkthroughs } from '../data/repeatedPyqs';
-import { DEFAULT_SUMS_PER_CHAPTER } from '../data/sumBank';
 import { MathText, MathSegment } from './MathText';
 import { MathVisualizer } from './visualizers/MathVisualizer';
-import { ChapterSumBank } from './ChapterSumBank';
+import { AiPyqGenerator } from './AiPyqGenerator';
 import { UserProgress } from '../types';
 
 export type LessonStage = 1 | 2 | 3 | 4 | 5;
@@ -45,6 +44,9 @@ interface TeacherModeProps {
   onAnswerPracticeMcq: (sumId: string, optionIdx: number, isCorrect: boolean) => void;
   onResetChapterSums: (chapterId: string) => void;
   onAskAI: (prompt: string) => void;
+  onOpenWhiteboard?: () => void;
+  pyqIndex?: number;
+  onChangePyqIndex?: (index: number) => void;
 }
 
 const STAGES: Array<{ id: LessonStage; short: string; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -52,7 +54,7 @@ const STAGES: Array<{ id: LessonStage; short: string; label: string; icon: React
   { id: 2, short: '02 · Visual Explorer', label: 'Visual Explorer', icon: Sliders },
   { id: 3, short: '03 · Guided PYQ Steps', label: 'Step-by-Step PYQ', icon: ListChecks },
   { id: 4, short: '04 · Opening Move Check', label: 'Mini-Check', icon: Sparkles },
-  { id: 5, short: '05 · Practice Sums', label: 'Sums (20–80)', icon: Layers },
+  { id: 5, short: '05 · Live AI PYQ Studio', label: 'AI PYQ Studio', icon: Zap },
 ];
 
 export const TeacherMode: React.FC<TeacherModeProps> = ({
@@ -66,14 +68,22 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
   onToggleChapterComplete,
   onAnswerMiniCheck,
   onToggleTanglish,
-  onChangeChapterSumCount,
-  onToggleSolvedSum,
-  onAnswerPracticeMcq,
-  onResetChapterSums,
+  onChangeChapterSumCount: _onChangeChapterSumCount,
+  onToggleSolvedSum: _onToggleSolvedSum,
+  onAnswerPracticeMcq: _onAnswerPracticeMcq,
+  onResetChapterSums: _onResetChapterSums,
   onAskAI,
+  onOpenWhiteboard,
+  pyqIndex,
+  onChangePyqIndex,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [activePyqIndex, setActivePyqIndex] = useState(0);
+  const [internalPyqIndex, setInternalPyqIndex] = useState(0);
+  const activePyqIndex = pyqIndex !== undefined ? pyqIndex : internalPyqIndex;
+  const setActivePyqIndex = (idx: number) => {
+    setInternalPyqIndex(idx);
+    onChangePyqIndex?.(idx);
+  };
   const [completedPyqIds, setCompletedPyqIds] = useState<string[]>(() => {
     try {
       const saved = window.localStorage.getItem('mathsmentor12_completed_pyqs_v1');
@@ -96,11 +106,6 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
   const chapterPyqs = getChapterPyqWalkthroughs(chapter);
   const safePyqIndex = activePyqIndex < chapterPyqs.length ? activePyqIndex : 0;
   const activePyq = chapterPyqs[safePyqIndex];
-
-  // Reset selected PYQ archetype whenever the user switches chapter
-  useEffect(() => {
-    setActivePyqIndex(0);
-  }, [selectedChapterId]);
 
   // Mark an archetype walked-through when all its steps are revealed
   useEffect(() => {
@@ -304,10 +309,8 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
                 <button
                   type="button"
                   onClick={onToggleTanglish}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border transition-all whitespace-nowrap ${
-                    isTanglish
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                  className={`nb-btn px-3.5 py-2 rounded-lg text-xs flex items-center gap-2 whitespace-nowrap ${
+                    isTanglish ? 'nb-btn-ink' : 'nb-btn-white'
                   }`}
                 >
                   <Languages className="w-4 h-4" />
@@ -317,13 +320,11 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
                 <button
                   type="button"
                   onClick={() => onToggleChapterComplete(chapter.id)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
-                    isCompleted
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  className={`nb-btn px-3.5 py-2 rounded-lg text-xs flex items-center gap-1.5 whitespace-nowrap ${
+                    isCompleted ? 'nb-btn-mint' : 'nb-btn-white'
                   }`}
                 >
-                  <CheckCircle2 className={`w-4 h-4 ${isCompleted ? 'text-emerald-600' : 'text-slate-400'}`} />
+                  <CheckCircle2 className="w-4 h-4" />
                   {isCompleted ? 'Mastered' : 'Mark Learned'}
                 </button>
                 <button
@@ -333,7 +334,7 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
                       `I'm studying Chapter ${chapter.number}: ${chapter.title}. Can you teach me this chapter from zero level and check if I understand the opening move?`
                     )
                   }
-                  className="px-3.5 py-2 rounded-xl bg-[#0071E3] hover:bg-[#0062C4] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shadow-xs"
+                  className="nb-btn nb-btn-yellow px-3.5 py-2 rounded-lg text-xs flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <GraduationCap className="w-4 h-4" />
                   Ask AI Teacher
@@ -341,8 +342,8 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
               </div>
             </div>
 
-            {/* 5-Stage Segmented Flow Control with Liquid Spring Indicator */}
-            <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 p-1.5 bg-slate-200/55 backdrop-blur-md rounded-xl">
+            {/* 5-Stage Neubrutalist Segmented Flow Control */}
+            <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 p-2 bg-[#F3F4F6] border-2 border-[#09090B] rounded-xl">
               {STAGES.map((st) => {
                 const Icon = st.icon;
                 const active = activeStage === st.id;
@@ -351,19 +352,14 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
                     key={st.id}
                     type="button"
                     onClick={() => onChangeStage(st.id)}
-                    className={`relative px-3 py-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-                      active ? 'text-slate-950 font-semibold' : 'text-slate-600 hover:text-slate-900'
+                    className={`relative px-3 py-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer border-2 ${
+                      active
+                        ? 'bg-[#FFE500] text-[#09090B] border-[#09090B] shadow-[2px_2px_0px_#09090B]'
+                        : 'bg-white text-slate-700 border-transparent hover:border-[#09090B] hover:text-[#09090B]'
                     }`}
                   >
-                    {active && (
-                      <motion.span
-                        layoutId="teacherStageGlassPill"
-                        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                        className="absolute inset-0 bg-white/95 rounded-lg shadow-xs border border-white"
-                      />
-                    )}
-                    <Icon className={`relative z-10 w-3.5 h-3.5 shrink-0 ${active ? 'text-[#0071E3]' : 'text-slate-400'}`} />
-                    <span className="relative z-10 truncate">{st.id}. {st.label}</span>
+                    <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#09090B]' : 'text-[#2563EB]'}`} />
+                    <span className="truncate">{st.id}. {st.label}</span>
                   </button>
                 );
               })}
@@ -579,20 +575,30 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
             >
               {/* Repeated Board Question Archetypes Selector */}
               <div className="glass-panel rounded-2xl p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <div className="text-xs font-semibold text-[#0071E3]">
+                    <div className="text-xs font-mono font-bold uppercase tracking-wider text-[#2563EB]">
                       Stage 3 · Most Repeated CBSE Board Question Types
                     </div>
-                    <h2 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+                    <h2 className="text-base sm:text-lg font-bold text-[#09090B] mt-0.5">
                       Master all {chapterPyqs.length} high-frequency board patterns for Chapter {chapter.number}
                     </h2>
                   </div>
-                  <div className="text-xs font-mono tabular-nums text-slate-500">
-                    Walked through:{' '}
-                    <span className="font-semibold text-slate-900">
-                      {chapterPyqs.filter((p) => p.id && completedPyqIds.includes(p.id)).length} / {chapterPyqs.length}
-                    </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="text-xs font-mono tabular-nums text-slate-600">
+                      Walked through:{' '}
+                      <span className="font-bold text-[#09090B]">
+                        {chapterPyqs.filter((p) => p.id && completedPyqIds.includes(p.id)).length} / {chapterPyqs.length}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onChangeStage(5)}
+                      className="nb-btn nb-btn-yellow px-3.5 py-2 rounded-lg text-xs flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                      Generate Fresh AI PYQ (Zero Repeats)
+                    </button>
                   </div>
                 </div>
 
@@ -941,15 +947,16 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
                   <button
                     type="button"
                     onClick={() => onChangeStage(5)}
-                    className="px-5 py-2.5 rounded-xl bg-[#0071E3] hover:bg-[#0062C4] text-white text-sm font-semibold flex items-center gap-2 transition-colors"
+                    className="nb-btn nb-btn-yellow px-5 py-2.5 rounded-lg text-sm flex items-center gap-2"
                   >
-                    Practice {progress.chapterSumCounts?.[chapter.id] ?? DEFAULT_SUMS_PER_CHAPTER} Sums (Up to 80)
+                    <Zap className="w-4 h-4" />
+                    Launch AI PYQ Studio (Zero Repeats)
                     <ArrowRight className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
                     onClick={() => handleSelectChapter(nextChapter.id)}
-                    className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold flex items-center gap-2 transition-colors"
+                    className="nb-btn nb-btn-ink px-4 py-2.5 rounded-lg text-sm flex items-center gap-2"
                   >
                     Next: Ch {nextChapter.number}
                     <ArrowRight className="w-4 h-4" />
@@ -960,7 +967,7 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
           )}
 
           {/* ===================================================================
-              STAGE 5: CHAPTER PRACTICE SUMS BANK (20 TO 80 SUMS PER CHAPTER)
+              STAGE 5: LIVE NON-REPEATING AI PYQ STUDIO (GEMINI-POWERED)
              =================================================================== */}
           {activeStage === 5 && (
             <motion.div
@@ -971,30 +978,26 @@ export const TeacherMode: React.FC<TeacherModeProps> = ({
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               className="space-y-6"
             >
-              <ChapterSumBank
+              <AiPyqGenerator
                 chapterId={chapter.id}
-                sumCount={progress.chapterSumCounts?.[chapter.id] ?? DEFAULT_SUMS_PER_CHAPTER}
-                onChangeSumCount={onChangeChapterSumCount}
-                solvedSumIds={progress.solvedPracticeSums ?? []}
-                mcqAnswers={progress.practiceSumMcqAnswers ?? {}}
-                onToggleSolvedSum={onToggleSolvedSum}
-                onAnswerMcq={onAnswerPracticeMcq}
-                onResetChapterSums={onResetChapterSums}
+                tanglishDefault={isTanglish}
+                onToggleTanglish={onToggleTanglish}
                 onAskAI={onAskAI}
+                onOpenWhiteboard={onOpenWhiteboard}
               />
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <button
                   type="button"
                   onClick={() => onChangeStage(4)}
-                  className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-medium"
+                  className="nb-btn nb-btn-white px-4 py-2.5 rounded-lg text-sm"
                 >
                   Back to Mini-Check
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSelectChapter(nextChapter.id)}
-                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold flex items-center gap-2 transition-colors"
+                  className="nb-btn nb-btn-ink px-5 py-2.5 rounded-lg text-sm flex items-center gap-2"
                 >
                   Continue to Ch {nextChapter.number}: {nextChapter.shortTitle}
                   <ArrowRight className="w-4 h-4" />

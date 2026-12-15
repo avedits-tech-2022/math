@@ -9,15 +9,14 @@ import {
   RefreshCw,
   BookOpen,
   Award,
-  Layers,
+  Zap,
   GraduationCap,
 } from 'lucide-react';
 import { DRILL_QUESTIONS } from '../data/drillQuestions';
 import { ALL_CHAPTERS } from '../data/chapters';
-import { DEFAULT_SUMS_PER_CHAPTER } from '../data/sumBank';
 import { UnitId } from '../types';
 import { MathText } from './MathText';
-import { ChapterSumBank } from './ChapterSumBank';
+import { AiPyqGenerator } from './AiPyqGenerator';
 
 interface DrillViewProps {
   answers: Record<string, number>;
@@ -27,14 +26,10 @@ interface DrillViewProps {
   onLaunchChapter: (chapterId: string) => void;
   selectedBankChapterId: string;
   onSelectBankChapter: (chapterId: string) => void;
-  chapterSumCounts: Record<string, number>;
-  onChangeChapterSumCount: (chapterId: string, count: number) => void;
-  solvedPracticeSums: string[];
-  practiceSumMcqAnswers: Record<string, number>;
-  onToggleSolvedSum: (sumId: string) => void;
-  onAnswerPracticeMcq: (sumId: string, optionIdx: number, isCorrect: boolean) => void;
-  onResetChapterSums: (chapterId: string) => void;
+  tanglishDefault: boolean;
+  onToggleTanglish: () => void;
   onAskAI: (prompt: string) => void;
+  onOpenWhiteboard?: () => void;
 }
 
 const UNIT_FILTERS: Array<{ id: 'all' | UnitId; label: string }> = [
@@ -55,16 +50,12 @@ export const DrillView: React.FC<DrillViewProps> = ({
   onLaunchChapter,
   selectedBankChapterId,
   onSelectBankChapter,
-  chapterSumCounts,
-  onChangeChapterSumCount,
-  solvedPracticeSums,
-  practiceSumMcqAnswers,
-  onToggleSolvedSum,
-  onAnswerPracticeMcq,
-  onResetChapterSums,
+  tanglishDefault,
+  onToggleTanglish,
   onAskAI,
+  onOpenWhiteboard,
 }) => {
-  const [drillMode, setDrillMode] = useState<'drill15' | 'sumbank'>('drill15');
+  const [drillMode, setDrillMode] = useState<'ai-pyq' | 'drill15'>('ai-pyq');
   const [unitFilter, setUnitFilter] = useState<'all' | UnitId>('all');
   const [retryModeOnly, setRetryModeOnly] = useState<boolean>(false);
   const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({});
@@ -112,45 +103,47 @@ export const DrillView: React.FC<DrillViewProps> = ({
 
   return (
     <div className="max-w-[1160px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8 space-y-6">
-      {/* Top Mode Switcher: 15-Q High-Yield Drill vs Full Chapter Sum Bank (20-80 Sums / Chapter) */}
+      {/* Top Mode Switcher: Live AI PYQ Studio vs 15-Q High-Yield Opening-Move Drill */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/75 rounded-xl self-start">
+        <div className="inline-flex items-center gap-2 p-1.5 bg-[#F3F4F6] border-2 border-[#09090B] shadow-[3px_3px_0px_#09090B] rounded-xl self-start">
+          <button
+            type="button"
+            onClick={() => setDrillMode('ai-pyq')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer border-2 ${
+              drillMode === 'ai-pyq'
+                ? 'bg-[#FFE500] text-[#09090B] border-[#09090B] shadow-[2px_2px_0px_#09090B]'
+                : 'bg-white text-slate-700 border-transparent hover:border-[#09090B]'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5" />
+            Live AI PYQ Studio (Zero Repeats)
+          </button>
           <button
             type="button"
             onClick={() => setDrillMode('drill15')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer border-2 ${
               drillMode === 'drill15'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-[#2563EB] text-white border-[#09090B] shadow-[2px_2px_0px_#09090B]'
+                : 'bg-white text-slate-700 border-transparent hover:border-[#09090B]'
             }`}
           >
             15-Q Opening-Move Drill
           </button>
-          <button
-            type="button"
-            onClick={() => setDrillMode('sumbank')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap ${
-              drillMode === 'sumbank'
-                ? 'bg-white text-[#0071E3] shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            Chapter Sum Bank (20–80 Sums / Ch)
-          </button>
         </div>
 
-        <span className="text-xs text-slate-500 font-mono tabular-nums">
-          Total Bank Capacity: 13 Chapters × up to 80 Sums = 1,040 Verified Board Sums
+        <span className="text-xs text-[#09090B] font-mono font-bold tabular-nums">
+          Gemini AI Engine · Infinite Non-Repeating CBSE 2026–27 Questions
         </span>
       </div>
 
-      {drillMode === 'sumbank' ? (
+      {drillMode === 'ai-pyq' ? (
         <div className="space-y-5">
           {/* 13-Chapter Quick Selector */}
-          <div className="glass-panel rounded-2xl p-4 space-y-2.5">
-            <div className="text-xs font-semibold text-slate-600">Select Chapter (20 to 80 Sums Each)</div>
-            <div className="flex flex-wrap gap-1.5">
+          <div className="nb-card rounded-xl p-4 bg-white space-y-2.5">
+            <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#09090B]">
+              Select Chapter for AI PYQ Generation
+            </div>
+            <div className="flex flex-wrap gap-2">
               {ALL_CHAPTERS.map((ch) => {
                 const active = ch.id === selectedBankChapterId;
                 return (
@@ -158,10 +151,8 @@ export const DrillView: React.FC<DrillViewProps> = ({
                     key={ch.id}
                     type="button"
                     onClick={() => onSelectBankChapter(ch.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-[#0071E3] text-white font-semibold'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    className={`nb-btn px-3 py-1.5 rounded-lg text-xs whitespace-nowrap ${
+                      active ? 'nb-btn-yellow' : 'nb-btn-white'
                     }`}
                   >
                     Ch {ch.number} · {ch.shortTitle}
@@ -171,16 +162,12 @@ export const DrillView: React.FC<DrillViewProps> = ({
             </div>
           </div>
 
-          <ChapterSumBank
+          <AiPyqGenerator
             chapterId={selectedBankChapterId}
-            sumCount={chapterSumCounts[selectedBankChapterId] ?? DEFAULT_SUMS_PER_CHAPTER}
-            onChangeSumCount={onChangeChapterSumCount}
-            solvedSumIds={solvedPracticeSums}
-            mcqAnswers={practiceSumMcqAnswers}
-            onToggleSolvedSum={onToggleSolvedSum}
-            onAnswerMcq={onAnswerPracticeMcq}
-            onResetChapterSums={onResetChapterSums}
+            tanglishDefault={tanglishDefault}
+            onToggleTanglish={onToggleTanglish}
             onAskAI={onAskAI}
+            onOpenWhiteboard={onOpenWhiteboard}
           />
         </div>
       ) : (

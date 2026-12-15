@@ -2,10 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Send,
-  X,
   Trash2,
-  Maximize2,
-  Minimize2,
   GraduationCap,
   Sparkles,
   StopCircle,
@@ -13,6 +10,7 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { MathText } from './MathText';
+import { OSWindow } from './os/OSWindow';
 
 export interface ChatMessage {
   id: string;
@@ -27,6 +25,9 @@ export type TutorStyle = 'step-by-step' | 'full-solution' | 'tanglish';
 interface AITutorChatProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  zIndex: number;
+  isFocused: boolean;
+  onFocus: () => void;
   context: {
     activeTab: string;
     chapterId: string;
@@ -45,12 +46,11 @@ const WELCOME_MSG: ChatMessage = {
   id: 'welcome-ai',
   role: 'assistant',
   content:
-    'Vanakkam & welcome! I am your live **MathsMentor AI Teacher** for CBSE Class 12 (041).\n\nI can see whichever chapter, PYQ, or sum you are working on right now. Ask me anything — type your doubt, click **Ask AI Tutor** on any sum, or pick a quick prompt below and I will guide you step-by-step with exact CBSE marking scheme points!',
+    'Vanakkam & welcome! I am your live **MathsMentor AI Teacher** for CBSE Class 12 (041).\n\nDrag this window anywhere beside your lesson or Whiteboard! Ask any doubt, click **Ask AI Teacher** on any repeated PYQ or sum, or pick a quick prompt below for step-by-step guidance with exact CBSE marking scheme points.',
   timestamp: Date.now(),
 };
 
 function renderFormattedMessage(content: string) {
-  // Split into lines so paragraphs, numbered steps, and display $$...$$ blocks stay crystal clean
   const lines = content.split('\n');
   return (
     <div className="space-y-1.5 leading-relaxed break-words">
@@ -58,7 +58,6 @@ function renderFormattedMessage(content: string) {
         const trimmed = line.trim();
         if (!trimmed) return <div key={idx} className="h-1" />;
 
-        // Render **bold** spans cleanly while delegating math to MathText
         const boldParts = line.split(/(\*\*[^*]+\*\*)/g);
         return (
           <p key={idx} className="text-[13.5px] leading-relaxed">
@@ -82,6 +81,9 @@ function renderFormattedMessage(content: string) {
 export const AITutorChat: React.FC<AITutorChatProps> = ({
   open,
   onOpenChange,
+  zIndex,
+  isFocused,
+  onFocus,
   context,
   queuedPrompt,
   onConsumeQueuedPrompt,
@@ -91,7 +93,11 @@ export const AITutorChat: React.FC<AITutorChatProps> = ({
       const saved = window.localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as ChatMessage[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) {
+          // Never resurrect stale transient connection error notices across reloads
+          const clean = parsed.filter((m) => m && !m.error && typeof m.content === 'string' && m.content.trim().length > 0);
+          if (clean.length > 0) return clean;
+        }
       }
     } catch {
       // Ignore storage read error
@@ -110,26 +116,25 @@ export const AITutorChat: React.FC<AITutorChatProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Sync chat history to localStorage
+  // Sync only valid non-error chat history to localStorage
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(messages.slice(-30)));
+      const clean = messages.filter((m) => !m.error && m.content.trim().length > 0).slice(-30);
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean.length > 0 ? clean : [WELCOME_MSG]));
     } catch {
       // Ignore storage write error
     }
   }, [messages]);
 
-  // Smooth scroll to bottom when messages update
   useEffect(() => {
     if (open) {
       scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
   }, [messages, open, isStreaming]);
 
-  // Focus input when opened
   useEffect(() => {
     if (open) {
-      const t = window.setTimeout(() => inputRef.current?.focus(), 220);
+      const t = window.setTimeout(() => inputRef.current?.focus(), 200);
       return () => window.clearTimeout(t);
     }
   }, [open]);
@@ -162,32 +167,47 @@ export const AITutorChat: React.FC<AITutorChatProps> = ({
         .slice(-12)
         .map((m) => ({ role: m.role, content: m.content }));
 
-      setMessages((prev) => [...prev, userMsg, placeholderAssistant]);
+      // Remove any previous error banners before sending the fresh turn
+      setMessages((prev) => [...prev.filter((m) => !m.error), userMsg, placeholderAssistant]);
       setInput('');
       setIsStreaming(true);
 
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const requestBody = JSON.stringify({
+        message: trimmed,
+        history: historyPayload,
+        mode: activeMode,
+        context: {
+          activeTab: context.activeTab,
+          chapterNumber: context.chapterNumber,
+          chapterTitle: context.chapterTitle,
+          stageLabel: context.stageLabel,
+          tanglishEnabled: context.tanglishEnabled,
+        },
+      });
+
       try {
-        const tutorEndpoint = new URL('api/tutor/chat', document.baseURI).toString();
-        const res = await fetch(tutorEndpoint, {
+        let res = await fetch('/api/tutor/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: trimmed,
-            history: historyPayload,
-            mode: activeMode,
-            context: {
-              activeTab: context.activeTab,
-              chapterNumber: context.chapterNumber,
-              chapterTitle: context.chapterTitle,
-              stageLabel: context.stageLabel,
-              tanglishEnabled: context.tanglishEnabled,
-            },
-          }),
+          body: requestBody,
           signal: controller.signal,
         });
+
+        // If served behind a subpath prefix where root /api returned 404, try baseURI-relative path
+        if (res.status === 404) {
+          const fallbackUrl = new URL('api/tutor/chat', document.baseURI).toString();
+          if (fallbackUrl !== new URL('/api/tutor/chat', window.location.origin).toString()) {
+            res = await fetch(fallbackUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: requestBody,
+              signal: controller.signal,
+            });
+          }
+        }
 
         if (!res.ok) {
           let errText = `Tutor server responded with status ${res.status}.`;
@@ -195,7 +215,7 @@ export const AITutorChat: React.FC<AITutorChatProps> = ({
             const errJson = (await res.json()) as { error?: string };
             if (errJson.error) errText = errJson.error;
           } catch {
-            // Keep generic error
+            // Keep clean status message
           }
           throw new Error(errText);
         }
@@ -279,7 +299,6 @@ export const AITutorChat: React.FC<AITutorChatProps> = ({
     [isStreaming, tutorStyle, messages, context]
   );
 
-  // Consume external queued prompt from any "Ask AI Tutor" button in the app
   useEffect(() => {
     if (queuedPrompt && open && !isStreaming) {
       const { text, mode } = queuedPrompt;
@@ -313,255 +332,194 @@ export const AITutorChat: React.FC<AITutorChatProps> = ({
   ];
 
   return (
-    <>
-      {/* Floating Glass AI Teacher Launcher Button (when closed) */}
-      <AnimatePresence>
-        {!open && (
-          <motion.button
-            type="button"
-            initial={{ opacity: 0, scale: 0.88, y: 20 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.88, y: 20 }}
-            transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-            whileHover={{ scale: 1.04, y: -2 }}
-            whileTap={{ scale: 0.97 }}
-            onClick={() => onOpenChange(true)}
-            className="fixed bottom-5 right-5 z-40 glass-dark text-white pl-4 pr-5 py-3 rounded-2xl flex items-center gap-3 cursor-pointer shadow-2xl"
-          >
-            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0071E3] to-sky-400 flex items-center justify-center shadow-inner">
-              <GraduationCap className="w-5 h-5 text-white" />
+    <AnimatePresence>
+      {open && (
+        <OSWindow
+          title="MathsMentor AI Teacher"
+          subtitle={`Assisting on Ch ${context.chapterNumber}: ${context.chapterTitle}`}
+          icon={
+            <span className="w-5 h-5 rounded-md bg-gradient-to-br from-[#0071E3] to-sky-400 flex items-center justify-center shadow-xs">
+              <GraduationCap className="w-3.5 h-3.5 text-white" />
             </span>
-            <span className="text-left">
-              <span className="block text-xs font-semibold tracking-tight text-white leading-tight">
-                AI Maths Teacher
-              </span>
-              <span className="block text-[11px] text-sky-200/90 leading-tight mt-0.5">
-                Ask doubt · Ch {context.chapterNumber}
-              </span>
-            </span>
-          </motion.button>
-        )}
-      </AnimatePresence>
-
-      {/* Glassmorphic Live AI Tutor Chatbox Drawer */}
-      <AnimatePresence>
-        {open && (
-          <motion.aside
-            role="complementary"
-            aria-label="Live AI Maths Teacher Chatbox"
-            initial={{ opacity: 0, y: 36, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 30, scale: 0.96 }}
-            transition={{ type: 'spring', stiffness: 340, damping: 30 }}
-            className={`fixed z-50 glass-chat-shell flex flex-col overflow-hidden ${
-              expanded
-                ? 'inset-3 sm:inset-6 rounded-3xl'
-                : 'bottom-4 right-4 left-4 sm:left-auto sm:w-[440px] h-[min(680px,calc(100vh-5.5rem))] rounded-3xl'
-            }`}
-          >
-            {/* Header */}
-            <div className="glass-dark text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0071E3] to-sky-400 flex items-center justify-center shrink-0 shadow-sm">
-                  <GraduationCap className="w-5 h-5 text-white" />
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold tracking-tight text-white truncate">
-                    MathsMentor AI Teacher
-                  </h2>
-                  <p className="text-[11px] text-sky-200/85 truncate">
-                    Assisting on Ch {context.chapterNumber}: {context.chapterTitle}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1 shrink-0">
+          }
+          zIndex={zIndex}
+          isFocused={isFocused}
+          onFocus={onFocus}
+          onClose={() => onOpenChange(false)}
+          onMinimize={() => onOpenChange(false)}
+          expanded={expanded}
+          onToggleExpand={() => setExpanded((e) => !e)}
+          darkTitleBar
+          defaultPositionClass="bottom-24 right-5"
+          sizeClass="w-[min(450px,calc(100vw-2rem))] h-[min(640px,calc(100vh-8.5rem))]"
+          headerActions={
+            <button
+              type="button"
+              onClick={handleClearChat}
+              aria-label="Clear chat history"
+              title="Clear chat"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          }
+        >
+          {/* Teaching Style Segmented Bar */}
+          <div className="px-3.5 py-2 border-b-2 border-[#09090B] bg-white shrink-0">
+            <div className="flex items-center gap-1.5 p-1 bg-[#F3F4F6] border-2 border-[#09090B] rounded-xl w-full">
+              {(
+                [
+                  { id: 'step-by-step', label: 'Step-by-Step' },
+                  { id: 'full-solution', label: 'Full + CBSE Marks' },
+                  { id: 'tanglish', label: 'Tanglish Teacher' },
+                ] as const
+              ).map((m) => (
                 <button
+                  key={m.id}
                   type="button"
-                  onClick={() => setExpanded((e) => !e)}
-                  aria-label={expanded ? 'Compact chatbox' : 'Expand chatbox'}
-                  title={expanded ? 'Compact view' : 'Full-screen view'}
-                  className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                  onClick={() => setTutorStyle(m.id)}
+                  className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap cursor-pointer border-2 ${
+                    tutorStyle === m.id
+                      ? 'bg-[#FFE500] text-[#09090B] border-[#09090B] shadow-[2px_2px_0px_#09090B]'
+                      : 'bg-transparent text-slate-700 border-transparent hover:text-[#09090B]'
+                  }`}
                 >
-                  {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClearChat}
-                  aria-label="Clear chat history"
-                  title="Clear chat"
-                  className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenChange(false)}
-                  aria-label="Minimize AI Teacher chatbox"
-                  className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Teaching Style Segmented Bar */}
-            <div className="px-4 py-2.5 border-b border-white/60 bg-white/45 flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-1 p-1 bg-slate-200/60 rounded-xl w-full">
-                {(
-                  [
-                    { id: 'step-by-step', label: 'Step-by-Step' },
-                    { id: 'full-solution', label: 'Full + CBSE Marks' },
-                    { id: 'tanglish', label: 'Tanglish Teacher' },
-                  ] as const
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setTutorStyle(m.id)}
-                    className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all whitespace-nowrap ${
-                      tutorStyle === m.id
-                        ? 'bg-white text-[#0071E3] shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Streaming Conversation Feed */}
-            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5">
-              {messages.map((msg) => {
-                const isUser = msg.role === 'user';
-                return (
-                  <motion.div
-                    key={msg.id}
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                    className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
-                  >
-                    <div
-                      className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm ${
-                        isUser
-                          ? 'bg-[#0071E3] text-white shadow-sm rounded-br-md'
-                          : msg.error
-                          ? 'bg-rose-50/90 border border-rose-200 text-rose-900 rounded-bl-md'
-                          : 'bg-white/85 border border-white shadow-xs text-slate-800 rounded-bl-md'
-                      }`}
-                    >
-                      {!isUser && (
-                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#0071E3] mb-1.5">
-                          {msg.error ? (
-                            <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
-                          ) : (
-                            <Sparkles className="w-3.5 h-3.5" />
-                          )}
-                          <span className={msg.error ? 'text-rose-700' : ''}>
-                            {msg.error ? 'Connection Notice' : 'MathsMentor AI'}
-                          </span>
-                        </div>
-                      )}
-
-                      {isUser ? (
-                        <div className="text-[13.5px] leading-relaxed whitespace-pre-wrap [&_.katex]:text-white">
-                          <MathText text={msg.content} className="text-white" />
-                        </div>
-                      ) : msg.content ? (
-                        <div className="space-y-2">
-                          {renderFormattedMessage(msg.content)}
-                          {msg.error && !isStreaming && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const msgIdx = messages.findIndex((m) => m.id === msg.id);
-                                const prevUser = messages
-                                  .slice(0, msgIdx)
-                                  .reverse()
-                                  .find((m) => m.role === 'user');
-                                if (prevUser) {
-                                  void sendMessage(prevUser.content);
-                                }
-                              }}
-                              className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors cursor-pointer"
-                            >
-                              Retry Question
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2 text-xs text-slate-500 py-1">
-                          <span className="inline-flex gap-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#0071E3] animate-bounce" />
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#0071E3] animate-bounce [animation-delay:120ms]" />
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#0071E3] animate-bounce [animation-delay:240ms]" />
-                          </span>
-                          <span>Working out steps...</span>
-                        </div>
-                      )}
-                    </div>
-                  </motion.div>
-                );
-              })}
-              <div ref={scrollEndRef} />
-            </div>
-
-            {/* Contextual Quick-Ask Prompts */}
-            <div className="px-4 pt-2 pb-1.5 flex items-center gap-1.5 overflow-x-auto border-t border-white/60 bg-white/35 shrink-0">
-              {quickPrompts.map((qp) => (
-                <button
-                  key={qp}
-                  type="button"
-                  disabled={isStreaming}
-                  onClick={() => void sendMessage(qp)}
-                  className="px-3 py-1.5 rounded-xl bg-white/80 hover:bg-white border border-slate-200/80 text-[11px] font-medium text-slate-700 hover:text-[#0071E3] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 flex items-center gap-1.5"
-                >
-                  <MessageSquare className="w-3 h-3 text-[#0071E3]" />
-                  {qp}
+                  {m.label}
                 </button>
               ))}
             </div>
+          </div>
 
-            {/* Input Composer */}
-            <div className="p-3.5 bg-white/70 border-t border-white/80 shrink-0">
-              <div className="flex items-end gap-2 bg-white/95 border border-slate-200/90 focus-within:border-[#0071E3] focus-within:ring-2 focus-within:ring-[#0071E3]/15 rounded-2xl px-3.5 py-2 transition-all">
-                <textarea
-                  ref={inputRef}
-                  rows={1}
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder={`Ask your AI Teacher any doubt on Ch ${context.chapterNumber}...`}
-                  className="flex-1 bg-transparent resize-none outline-none text-sm text-slate-900 placeholder:text-slate-400 max-h-28 py-1"
-                />
+          {/* Streaming Conversation Feed */}
+          <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5 bg-[#FFFDF7]">
+            {messages.map((msg) => {
+              const isUser = msg.role === 'user';
+              return (
+                <motion.div
+                  key={msg.id}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                  className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={`max-w-[88%] rounded-xl px-4 py-3 text-sm border-2 border-[#09090B] shadow-[3px_3px_0px_#09090B] ${
+                      isUser
+                        ? 'bg-[#2563EB] text-white'
+                        : msg.error
+                        ? 'bg-[#FFE4E6] text-[#09090B]'
+                        : 'bg-white text-[#09090B]'
+                    }`}
+                  >
+                    {!isUser && (
+                      <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase text-[#2563EB] mb-1.5">
+                        {msg.error ? (
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-700" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span className={msg.error ? 'text-rose-800' : ''}>
+                          {msg.error ? 'Connection Notice' : 'MathsMentor AI'}
+                        </span>
+                      </div>
+                    )}
 
-                {isStreaming ? (
-                  <button
-                    type="button"
-                    onClick={handleStopStreaming}
-                    aria-label="Stop generating"
-                    className="p-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white transition-colors shrink-0"
-                  >
-                    <StopCircle className="w-4 h-4" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!input.trim()}
-                    onClick={() => void sendMessage(input)}
-                    aria-label="Send message to AI Teacher"
-                    className="p-2 rounded-xl bg-[#0071E3] hover:bg-[#0062C4] disabled:opacity-40 text-white transition-colors shrink-0"
-                  >
-                    <Send className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
+                    {isUser ? (
+                      <div className="text-[13.5px] leading-relaxed whitespace-pre-wrap [&_.katex]:text-white">
+                        <MathText text={msg.content} className="text-white" />
+                      </div>
+                    ) : msg.content ? (
+                      <div className="space-y-2">
+                        {renderFormattedMessage(msg.content)}
+                        {msg.error && !isStreaming && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const msgIdx = messages.findIndex((m) => m.id === msg.id);
+                              const prevUser = messages
+                                .slice(0, msgIdx)
+                                .reverse()
+                                .find((m) => m.role === 'user');
+                              if (prevUser) {
+                                void sendMessage(prevUser.content);
+                              }
+                            }}
+                            className="nb-btn nb-btn-yellow px-3 py-1 rounded-lg text-[11px]"
+                          >
+                            Retry Question
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 py-1">
+                        <span className="inline-flex gap-1">
+                          <span className="w-2 h-2 rounded-full bg-[#2563EB] border border-[#09090B] animate-bounce" />
+                          <span className="w-2 h-2 rounded-full bg-[#FFE500] border border-[#09090B] animate-bounce [animation-delay:120ms]" />
+                          <span className="w-2 h-2 rounded-full bg-[#34D399] border border-[#09090B] animate-bounce [animation-delay:240ms]" />
+                        </span>
+                        <span>Working out steps…</span>
+                      </div>
+                    )}
+                  </div>
+                </motion.div>
+              );
+            })}
+            <div ref={scrollEndRef} />
+          </div>
+
+          {/* Contextual Quick-Ask Prompts */}
+          <div className="px-3.5 pt-2 pb-2 flex items-center gap-2 overflow-x-auto border-t-2 border-[#09090B] bg-[#F3F4F6] shrink-0">
+            {quickPrompts.map((qp) => (
+              <button
+                key={qp}
+                type="button"
+                disabled={isStreaming}
+                onClick={() => void sendMessage(qp)}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#FFE500] border-2 border-[#09090B] shadow-[2px_2px_0px_#09090B] text-[11px] font-bold text-[#09090B] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+              >
+                <MessageSquare className="w-3 h-3 text-[#2563EB]" />
+                {qp}
+              </button>
+            ))}
+          </div>
+
+          {/* Input Composer */}
+          <div className="p-3 bg-white border-t-2 border-[#09090B] shrink-0">
+            <div className="flex items-end gap-2 bg-[#FFFDF7] border-2 border-[#09090B] focus-within:bg-white focus-within:shadow-[3px_3px_0px_#2563EB] rounded-xl px-3.5 py-2 transition-all">
+              <textarea
+                ref={inputRef}
+                rows={1}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={`Ask your AI Teacher any doubt on Ch ${context.chapterNumber}…`}
+                className="flex-1 bg-transparent resize-none outline-none text-sm font-medium text-[#09090B] placeholder:text-slate-500 max-h-28 py-1"
+              />
+
+              {isStreaming ? (
+                <button
+                  type="button"
+                  onClick={handleStopStreaming}
+                  aria-label="Stop generating"
+                  className="p-2 rounded-lg bg-[#FF5C5C] border-2 border-[#09090B] shadow-[2px_2px_0px_#09090B] text-white transition-colors shrink-0 cursor-pointer"
+                >
+                  <StopCircle className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!input.trim()}
+                  onClick={() => void sendMessage(input)}
+                  aria-label="Send message to AI Teacher"
+                  className="p-2 rounded-lg bg-[#FFE500] hover:bg-[#FACC15] border-2 border-[#09090B] shadow-[2px_2px_0px_#09090B] disabled:opacity-40 text-[#09090B] transition-all shrink-0 cursor-pointer"
+                >
+                  <Send className="w-4 h-4 stroke-[2.5]" />
+                </button>
+              )}
             </div>
-          </motion.aside>
-        )}
-      </AnimatePresence>
-    </>
+          </div>
+        </OSWindow>
+      )}
+    </AnimatePresence>
   );
 };

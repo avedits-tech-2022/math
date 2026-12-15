@@ -150,6 +150,31 @@ export interface PracticeSum {
   finalAnswer: string;
 }
 
+export type AiPyqFormat = 'mixed' | '5m-long' | '4m-case' | '3m-short' | '1m-mcq';
+export type AiPyqDifficulty = 'board-standard' | 'tricky-pyq' | 'hots-exemplar';
+
+export interface AiGeneratedPyq {
+  id: string;
+  chapterId: string;
+  archetypeTitle: string;
+  boardTag: string;
+  marks: number;
+  formatType: 'Long Answer' | 'Case Study' | 'Short Answer' | 'MCQ' | 'Assertion-Reason';
+  difficulty: 'Board Standard' | 'Tricky PYQ' | 'HOTS / Exemplar';
+  questionText: string;
+  givenTrigger: string;
+  openingMoveQuiz: {
+    prompt: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+  };
+  steps: PyqStep[];
+  finalAnswer: string;
+  examTrap: string;
+  createdAt: number;
+}
+
 export interface UserProgress {
   completedChapters: string[];
   completedSprintBlocks: string[];
